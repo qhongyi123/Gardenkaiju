@@ -1908,14 +1908,12 @@ body {
     }
 }
 
-/* 滚动策略：页面自身不做滚动容器；标签内容滚到边界后，垂直手势交给外层聊天页。
-   横向标签栏与弹窗内部滚动保持不变。 */
-html, body { overflow: hidden; overflow: clip; }
-.container { box-sizing: border-box; overflow: hidden; overflow: clip; }
-.tab-content { overscroll-behavior-y: contain; }
-.tabs-nav { overscroll-behavior-y: auto; }
-
-/* 老 iOS：让宿主页面直接接手手势（沿用原有做法）。 */
+/* 宿主决定 iframe 高度，避免动画期间反复测量中间高度。 */
+.container { box-sizing: border-box; transition: none; }
+.tab-content, .tabs-nav { overscroll-behavior-y: auto; }
+.tab-content { -webkit-overflow-scrolling: touch; }
+.modal-overlay.show { overscroll-behavior: contain; }
+.container[data-opening-root] ~ .container[data-opening-root] { display: none; }
 @supports (-webkit-touch-callout: none) {
     html, body { overflow: visible; }
 }
@@ -2006,7 +2004,7 @@ html, body { overflow: hidden; overflow: clip; }
 </head>
 <body>
 
-<div class="container">
+<div class="container" data-opening-root>
     <div class="header">
         <h1>✨ <span id="mode-title">花园巡防官</span> ✨</h1>
         <button class="filter-trigger" id="filter-trigger" onclick="toggleFilter()" style="display:none">🔍 筛选</button>
@@ -4928,7 +4926,11 @@ async function switchMode(key) {
     }
 }
 
-document.addEventListener('DOMContentLoaded', function() {
+// 同一条酒馆消息有时会保留两个渲染框。仅合并本页面的实例，不影响其他消息。
+function mountOpening() {
+    if (document.documentElement.hasAttribute('data-opening-ready')) return;
+    document.documentElement.setAttribute('data-opening-ready', '');
+    installOpeningScroll();
     initSettings();
     loadHistory();
     var saved = localStorage.getItem(OPENING_STORAGE_KEY);
@@ -4936,7 +4938,45 @@ document.addEventListener('DOMContentLoaded', function() {
         input.addEventListener('change', function() { switchMode(input.value); });
     });
     switchMode(Object.prototype.hasOwnProperty.call(GARDEN_MODES, saved) ? saved : DEFAULT_OPENING_MODE);
-});
+}
+
+function claimOpeningFrame() {
+    const frame = window.frameElement;
+    const message = frame && (frame.closest('.mes, [data-message-id]') || frame.closest('.mes_text'));
+    if (!message) return mountOpening();
+    const marker = 'data-garden-opening-owner';
+    const owner = Array.from(message.querySelectorAll('iframe[' + marker + ']')).find(el => el !== frame);
+    if (!owner) {
+        frame.setAttribute(marker, '');
+        window.addEventListener('pagehide', function(e) {
+            if (!e.persisted) frame.removeAttribute(marker);
+        }, { once: true });
+        return mountOpening();
+    }
+    // 宿主替换旧框时让新框接替，避免重复初始化或留下空白占位。
+    frame.removeAttribute(marker);
+    const display = frame.style.getPropertyValue('display');
+    const priority = frame.style.getPropertyPriority('display');
+    frame.style.setProperty('display', 'none', 'important');
+    function release() {
+        observer.disconnect();
+        window.removeEventListener('pagehide', release);
+        frame.style.setProperty('display', display, priority);
+    }
+    const observer = new MutationObserver(function() {
+        if (message.contains(owner) && owner.hasAttribute(marker) && message.contains(frame)) return;
+        release();
+        if (message.contains(frame)) claimOpeningFrame();
+    });
+    observer.observe(message, { childList: true, subtree: true, attributes: true, attributeFilter: [marker] });
+    window.addEventListener('pagehide', release, { once: true });
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', claimOpeningFrame, { once: true });
+} else {
+    claimOpeningFrame();
+}
 
 document.addEventListener('click', function(e) {
     if (e.target.classList.contains('modal-overlay')) {
@@ -4945,11 +4985,10 @@ document.addEventListener('click', function(e) {
 });
 
 
-// 手势外送：页面在 iframe 里时，标签内容/弹窗滚到边界后，把垂直滚动交给外层聊天页。
-// 横向手势留给标签栏；弹窗打开时不改外层。外层 1:1 跟随手指，松手带惯性。
-(function installOpeningScroll() {
-    var box = document.querySelector('.container');
-    if (!box || window.parent === window) return;
+// 内容区走原生滚动。仅在手势起点位于边界时，才可能需要把手势转交外层聊天区。
+function installOpeningScroll() {
+    var box = document.querySelector('[data-opening-root]');
+    if (!box || !window.frameElement) return;
 
     function scrollableOf(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -4996,116 +5035,92 @@ document.addEventListener('click', function(e) {
         return list;
     }
 
-    var drag = null;
-    var fling = null;
-
-    function stopFling() {
-        if (!fling) return;
-        if (fling.timer) clearTimeout(fling.timer);
-        if (fling.restore) fling.restore();
-        fling = null;
-    }
-
-    // 松手惯性：缓存滚动位置后只写不读，避免每帧强制布局。
-    function startFling(chat, velocity, baseTop, maxTop, restore) {
-        stopFling();
-        var state = { chat: chat, restore: restore };
-        fling = state;
-        chat.style.scrollBehavior = 'auto';
-        state.timer = setTimeout(function () { if (fling === state) stopFling(); }, 1600);
-        var v = velocity;
-        var top = baseTop;
-        var last = 0;
-        function step(now) {
-            if (fling !== state) return;
-            if (!last) last = now;
-            var dt = Math.min(Math.max(now - last, 8), 40);
-            last = now;
-            v *= Math.pow(0.94, dt / 16.7);
-            top = Math.max(0, Math.min(maxTop, top + v * dt));
-            chat.scrollTop = top;
-            if (Math.abs(v) > 0.02 && top > 0 && top < maxTop) requestAnimationFrame(step);
-            else stopFling();
-        }
-        requestAnimationFrame(step);
-    }
-
-    // 第一次真正驱动外层时，记下滚动位置与上限，并把宿主的平滑滚动临时关掉（只做一次）。
-    function driveHost(d, dy) {
-        var chat = d.host.chat;
-        if (!d.droveHost) {
-            d.droveHost = true;
-            d.prevBehavior = chat.style.scrollBehavior;
-            d.behaviorChanged = true;
-            chat.style.scrollBehavior = 'auto';
-            d.hostTop = chat.scrollTop;
-            d.maxTop = Math.max(0, chat.scrollHeight - chat.clientHeight);
-        }
-        d.hostTop = Math.max(0, Math.min(d.maxTop, d.hostTop + dy));
-        chat.scrollTop = d.hostTop;
-    }
-
-    function restoreBehavior(d) {
-        if (!d.behaviorChanged) return;
-        d.behaviorChanged = false;
-        d.host.chat.style.scrollBehavior = d.prevBehavior;
-    }
-
-    box.addEventListener('touchstart', function (e) {
-        stopFling();
+    let drag = null;
+    let raf = 0;
+    function stop() {
+        box.removeEventListener('touchmove', move);
+        cancelAnimationFrame(raf);
+        raf = 0;
         drag = null;
-        if (e.touches.length !== 1 || modalOpen()) return;
-        if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-        var host = findHost();
-        if (!host) return;
-        var t = e.touches[0];
-        drag = {
-            x: t.clientX, y: t.clientY, host: host, inner: innerScrollers(e.target),
-            vertical: false, droveHost: false, behaviorChanged: false,
-            hostTop: 0, maxTop: 0, prevBehavior: '',
-            samples: [{ t: e.timeStamp || performance.now(), y: t.clientY }]
-        };
-    }, { passive: true });
-
-    function endDrag() {
-        var d = drag;
-        drag = null;
-        if (!d || !d.droveHost) return;
-        var restore = function () { restoreBehavior(d); };
-        var samples = d.samples;
-        var first = samples[0];
-        var last = samples[samples.length - 1];
-        var dt = last.t - first.t;
-        var v = (dt > 0 && dt <= 250) ? (first.y - last.y) / dt : 0;
-        if (Math.abs(v) < 0.06) { restore(); return; }
-        startFling(d.host.chat, Math.max(-3, Math.min(3, v)), d.hostTop, d.maxTop, restore);
     }
 
-    box.addEventListener('touchmove', function (e) {
-        if (!drag) return;
-        if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented) return endDrag();
-        var t = e.touches[0], dy = drag.y - t.clientY;
-        if (!drag.vertical) {
-            var dx = Math.abs(t.clientX - drag.x);
+    function paint() {
+        raf = 0;
+        if (!drag || !drag.chat) return;
+        const d = drag;
+        if (d.released) {
+            const now = performance.now();
+            const dt = Math.min(32, now - d.time);
+            d.time = now;
+            d.velocity *= Math.exp(-dt / 150);
+            d.top = Math.max(0, Math.min(d.max, d.top + d.velocity * dt));
+        }
+        if (d.instant) {
+            try { d.chat.scrollTo({ top: d.top, behavior: 'instant' }); }
+            catch (_) { d.instant = false; }
+        }
+        if (!d.instant) d.chat.scrollTop = d.top;
+        if (d.released) {
+            if (Math.abs(d.velocity) > 0.05 && d.top > 0 && d.top < d.max) raf = requestAnimationFrame(paint);
+            else stop();
+        }
+    }
+
+    function move(e) {
+        if (!drag || e.touches.length !== 1 || !e.cancelable || e.defaultPrevented) return stop();
+        const d = drag, t = e.touches[0];
+        // 外层滚动会改变 iframe 的位置，不能把 clientY 的变化再次算作手指位移。
+        const dy = d.y - t.screenY;
+        if (!d.chat) {
+            const dx = Math.abs(t.screenX - d.x);
             if (Math.max(dx, Math.abs(dy)) < 4) return;
-            if (dx >= Math.abs(dy)) return endDrag();   // 横向：交给标签栏
-            drag.vertical = true;
-        }
-        drag.y = t.clientY;
-        drag.samples.push({ t: e.timeStamp || performance.now(), y: t.clientY });
-        if (drag.samples.length > 4) drag.samples.shift();
-        // 还没接管外层时，内层还能滚就完全交给原生；接管后本手势不再反复检测。
-        if (!drag.droveHost) {
-            for (var i = 0; i < drag.inner.length; i++) {
-                if (canConsume(drag.inner[i], dy)) return;
-            }
+            if (dx >= Math.abs(dy) || (dy < 0 ? d.up : d.down)) return stop();
+            const host = findHost();
+            if (!host || !canConsume(host.chat, dy)) return stop();
+            d.chat = host.chat;
+            d.instant = CSS.supports('scroll-behavior', 'smooth') && typeof d.chat.scrollTo === 'function';
+            d.top = d.chat.scrollTop;
+            d.max = d.chat.scrollHeight - d.chat.clientHeight;
         }
         e.preventDefault();
-        driveHost(drag, dy);
-    }, { passive: false });
+        const now = performance.now();
+        d.velocity = Math.max(-2, Math.min(2, dy / Math.max(8, now - d.time)));
+        d.time = now;
+        d.y = t.screenY;
+        d.top = Math.max(0, Math.min(d.max, d.top + dy));
+        if (!raf) raf = requestAnimationFrame(paint);
+    }
 
-    box.addEventListener('touchend', endDrag, { passive: true });
-    box.addEventListener('touchcancel', endDrag, { passive: true });
+    box.addEventListener('touchstart', function(e) {
+        stop();
+        if (e.touches.length !== 1 || modalOpen() ||
+            e.target.closest('input, textarea, select, [contenteditable]')) return;
+        const inner = innerScrollers(e.target);
+        const up = inner.some(el => canConsume(el, -1));
+        const down = inner.some(el => canConsume(el, 1));
+        if (up && down) return;
+        const t = e.touches[0];
+        drag = { x: t.screenX, y: t.screenY, up, down, time: performance.now() };
+        box.addEventListener('touchmove', move, { passive: false });
+    }, { passive: true });
+
+    box.addEventListener('touchend', function() {
+        box.removeEventListener('touchmove', move);
+        if (!drag || !drag.chat) return stop();
+        const now = performance.now();
+        if (now - drag.time > 75) drag.velocity = 0;
+        drag.released = true;
+        drag.time = now;
+        if (!raf) raf = requestAnimationFrame(paint);
+    }, { passive: true });
+    box.addEventListener('touchcancel', stop, { passive: true });
+    window.addEventListener('pagehide', stop);
+    const hostDoc = window.frameElement.ownerDocument;
+    function interrupt() { if (drag && drag.released) stop(); }
+    hostDoc.addEventListener('touchstart', interrupt, { passive: true, capture: true });
+    window.addEventListener('pagehide', function() {
+        hostDoc.removeEventListener('touchstart', interrupt, true);
+    }, { once: true });
 
     // 桌面滚轮：连续滚动期间只设置一次即时滚动，停下后再还原。
     var wheelChat = null, wheelPrev = '', wheelTimer = 0;
@@ -5125,6 +5140,7 @@ document.addEventListener('click', function(e) {
     }
 
     box.addEventListener('wheel', function (e) {
+        interrupt();
         if (!e.deltaY || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
         if (modalOpen()) return;
         var host = findHost();
@@ -5136,7 +5152,7 @@ document.addEventListener('click', function(e) {
         e.preventDefault();
         wheelScroll(host.chat, e.deltaY);
     }, { passive: false });
-})();
+}
 </script>
 
 </body>
