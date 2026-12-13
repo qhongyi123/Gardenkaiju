@@ -4945,7 +4945,7 @@ document.addEventListener('click', function(e) {
 
 
 // 手势外送：页面在 iframe 里时，标签内容/弹窗滚到边界后，把垂直滚动交给外层聊天页。
-// 横向手势留给标签栏；弹窗打开时不改外层。
+// 横向手势留给标签栏；弹窗打开时不改外层。外层滚动按手指位移 1:1 跟随，松手带惯性。
 (function installOpeningScroll() {
     var box = document.querySelector('.container');
     if (!box || window.parent === window) return;
@@ -4961,9 +4961,14 @@ document.addEventListener('click', function(e) {
         return dy < 0 ? el.scrollTop > 0 : el.scrollTop + el.clientHeight < el.scrollHeight - 1;
     }
 
+    // 有些主题给聊天区加了 scroll-behavior: smooth，会把每次赋值变成一段匀速动画，
+    // 表现为「滑多快都按固定速率滚动」。这里临时强制即时，保证手指位移 1:1 生效。
     function scrollByPixels(el, dy) {
+        var prev = el.style.scrollBehavior;
+        el.style.scrollBehavior = 'auto';
         var before = el.scrollTop;
         el.scrollTop = before + dy;
+        el.style.scrollBehavior = prev;
         return dy - (el.scrollTop - before);
     }
 
@@ -5002,38 +5007,93 @@ document.addEventListener('click', function(e) {
     }
 
     var drag = null;
-    function reset() { drag = null; }
+    var fling = null;
+
+    function stopFling() {
+        if (!fling) return;
+        if (fling.timer) clearTimeout(fling.timer);
+        fling.chat.style.scrollBehavior = fling.behavior;
+        fling = null;
+    }
+
+    function startFling(chat, velocity) {
+        stopFling();
+        var state = { chat: chat, behavior: chat.style.scrollBehavior };
+        chat.style.scrollBehavior = 'auto';
+        fling = state;
+        // 保险：动画帧被系统暂停（切后台等）时也要恢复宿主的滚动行为
+        state.timer = setTimeout(function () { if (fling === state) stopFling(); }, 1500);
+        var v = velocity;
+        var last = 0;
+        function step(now) {
+            if (fling !== state) return;
+            if (!last) last = now;
+            var dt = Math.min(Math.max(now - last, 8), 40);
+            last = now;
+            var dy = v * dt;
+            v *= Math.pow(0.94, dt / 16.7);
+            var before = chat.scrollTop;
+            chat.scrollTop = before + dy;
+            if (Math.abs(v) > 0.02 && (chat.scrollTop !== before || Math.abs(dy) < 0.5)) {
+                requestAnimationFrame(step);
+            } else {
+                stopFling();
+            }
+        }
+        requestAnimationFrame(step);
+    }
 
     box.addEventListener('touchstart', function (e) {
-        reset();
+        stopFling();
+        drag = null;
         if (e.touches.length !== 1 || modalOpen()) return;
         if (e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
         var host = findHost();
         if (!host) return;
         var t = e.touches[0];
-        drag = { x: t.clientX, y: t.clientY, host: host, inner: innerScrollers(e.target), vertical: false };
+        drag = {
+            x: t.clientX, y: t.clientY, host: host,
+            inner: innerScrollers(e.target), vertical: false, droveHost: false,
+            samples: [{ t: e.timeStamp || performance.now(), y: t.clientY }]
+        };
     }, { passive: true });
+
+    function endDrag() {
+        var d = drag;
+        drag = null;
+        if (!d || !d.droveHost || d.samples.length < 2) return;
+        var first = d.samples[0];
+        var last = d.samples[d.samples.length - 1];
+        var dt = last.t - first.t;
+        if (dt <= 0 || dt > 250) return;
+        var v = (first.y - last.y) / dt;   // px/ms，正数=向下滚
+        if (Math.abs(v) < 0.06) return;
+        startFling(d.host.chat, Math.max(-3, Math.min(3, v)));
+    }
 
     box.addEventListener('touchmove', function (e) {
         if (!drag) return;
-        if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented) return reset();
+        if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented) return endDrag();
         var t = e.touches[0], dy = drag.y - t.clientY;
         if (!drag.vertical) {
             var dx = Math.abs(t.clientX - drag.x);
             if (Math.max(dx, Math.abs(dy)) < 4) return;
-            if (dx >= Math.abs(dy)) return reset();   // 横向：交给标签栏
+            if (dx >= Math.abs(dy)) return endDrag();   // 横向：交给标签栏
             drag.vertical = true;
         }
         drag.y = t.clientY;
+        drag.samples.push({ t: e.timeStamp || performance.now(), y: t.clientY });
+        if (drag.samples.length > 4) drag.samples.shift();
         for (var i = 0; i < drag.inner.length; i++) {
             if (canConsume(drag.inner[i], dy)) return;   // 内层还能滚，交给原生
         }
         e.preventDefault();
+        drag.droveHost = true;
         scrollByPixels(drag.host.chat, dy);
     }, { passive: false });
 
-    box.addEventListener('touchend', reset, { passive: true });
-    box.addEventListener('touchcancel', reset, { passive: true });
+    box.addEventListener('touchend', endDrag, { passive: true });
+    box.addEventListener('touchcancel', endDrag, { passive: true });
 
     // 桌面滚轮：内层滚到头后继续滚外层。
     box.addEventListener('wheel', function (e) {
