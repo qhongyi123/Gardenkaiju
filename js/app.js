@@ -54,9 +54,7 @@ function switchTab(tabId) {
         refreshCreatedWorldbooks();
         refreshGlobalWorldbooks();
     }
-    if (tabId === 'tab9') {
-        fetchAndDisplayWorldviewEntries();
-    }
+    if (tabId === 'tab9') Worldview.open();
     if (isCardTab) {
         if (tabId === 'tab3') {
             updateFavToggleCount('starts');
@@ -176,22 +174,15 @@ function renderCollectionCard(collection, idx, tabId) {
     return html;
 }
 
-async function loadCards(fileList) {
-    var results = await Promise.all(
-        fileList.map(function(path) {
-            return fetch(path)
-                .then(function(resp) { return resp.json(); })
-                .then(function(data) {
-                    data._filename = extractFilename(path);
-                    return data;
-                })
-                .catch(function(e) {
-                    console.error('加载开局文件失败:', path, e);
-                    return null;
-                });
-        })
-    );
-    return results.filter(function(c) { return c !== null; });
+async function loadCards(mode, files) {
+    return Promise.all(files.map(async function(file) {
+        var path = mode.root + file;
+        var response = await fetch(path);
+        if (!response.ok) throw new Error(path + ' HTTP ' + response.status);
+        var data = await response.json();
+        data._filename = extractFilename(file);
+        return data;
+    }));
 }
 
 function renderStartCards(containerId, dataArray, collectionData) {
@@ -235,6 +226,7 @@ function renderStartCards(containerId, dataArray, collectionData) {
 
         html += '</div>';
     });
+    if (!html) html = '<div class="empty-hint">敬请期待</div>';
     container.innerHTML = html;
 
     container.querySelectorAll('.collection-card').forEach(function(cardEl) {
@@ -412,13 +404,14 @@ function openCharacterModal(cardData) {
 }
 
 async function renderSingleWorldbookStatus(cardData, tableId, type) {
-    var wbName = cardData.worldbook || (cardData._filename + '的世界书');
+    var wbName = cardData.worldbook || defaultBookName(cardData._filename);
     var tableEl = document.getElementById(tableId);
     if (!tableEl) return;
 
     currentWbStatusTable = tableId;
 
     var exists = await checkSingleWorldbook(wbName);
+    if (currentCardData !== cardData) return;
     var indicatorClass = exists ? 'green' : 'red';
     var indicatorTitle = exists ? '世界书已存在' : '世界书不存在';
     var createBtn = !exists
@@ -446,19 +439,20 @@ async function checkSingleWorldbook(wbName) {
 }
 
 function createWorldbookFromStatus() {
-    if (!currentCardData) return;
-    var wbName = currentCardData.worldbook || (currentCardData._filename + '的世界书');
+    var card = currentCardData;
+    if (!card) return;
+    var wbName = card.worldbook || defaultBookName(card._filename);
     var tableId = currentWbStatusTable;
     ensureWorldbookCreated(wbName).then(async function(ok) {
         if (ok) {
             if (tableId.indexOf('character') >= 0) {
-                await addCharacterEntry(currentCardData, wbName);
+                await addCharacterEntry(card, wbName);
             } else if (tableId.indexOf('mod') >= 0) {
-                await addModEntry(currentCardData, wbName);
+                await addModEntry(card, wbName);
             }
             showToast('花园', '世界书 "' + wbName + '" 已创建');
-            if (tableId && currentCardData) {
-                renderSingleWorldbookStatus(currentCardData, tableId, '');
+            if (tableId && card === currentCardData) {
+                renderSingleWorldbookStatus(card, tableId, '');
             }
         } else {
             showToast('花园', '创建失败: ' + wbName);
@@ -543,9 +537,10 @@ function updateModFavButton() {
 }
 
 async function createModWorldbook() {
-    if (!currentCardData) return;
+    var card = currentCardData;
+    if (!card) return;
     var wbName = showWbName ? document.getElementById('mod-wb-name').value.trim() : '';
-    if (!wbName) { wbName = currentCardData.worldbook || (currentCardData._filename + '的世界书'); }
+    if (!wbName) { wbName = card.worldbook || defaultBookName(card._filename); }
     closeModal('mod-modal');
 
     var ok = await ensureWorldbookCreated(wbName);
@@ -558,14 +553,14 @@ async function createModWorldbook() {
         }
         return;
     }
-    await addModEntry(currentCardData, wbName);
-    showToast('花园', '世界书 "' + wbName + '" 已创建并写入Mod ' + currentCardData._filename);
+    await addModEntry(card, wbName);
+    showToast('花园', '世界书 "' + wbName + '" 已创建并写入Mod ' + card._filename);
 }
 
 async function mountModGlobal() {
     if (!currentCardData) return;
     var wbName = showWbName ? document.getElementById('mod-wb-name').value.trim() : '';
-    if (!wbName) { wbName = currentCardData.worldbook || (currentCardData._filename + '的世界书'); }
+    if (!wbName) { wbName = currentCardData.worldbook || defaultBookName(currentCardData._filename); }
     closeModal('mod-modal');
     var exists = await checkSingleWorldbook(wbName);
     if (!exists) {
@@ -846,7 +841,7 @@ async function bindWorldbookIfNeeded() {
     if (!bindWorldbook) return;
     var ch = characterMap[currentCardData.character];
     if (!ch) return;
-    var wbName = ch.worldbook || (ch._filename + '的世界书');
+    var wbName = ch.worldbook || defaultBookName(ch._filename);
     var ok = await ensureWorldbookCreated(wbName);
     if (!ok) { showToast('花园', '世界书创建失败: ' + wbName); return; }
     await addCharacterEntry(ch, wbName);
@@ -1066,10 +1061,11 @@ function toggleDepthFields() {
 }
 
 async function createCharacterWorldbook() {
-    if (!currentCardData) { console.log('[花园] createCharacterWorldbook: currentCardData 为空'); return; }
-    var wbName = document.getElementById('character-wb-name').value.trim();
-    if (!wbName) { wbName = currentCardData.worldbook || (currentCardData._filename + '的世界书'); }
-    console.log('[花园] 创建世界书:', wbName, '角色:', currentCardData._filename);
+    var card = currentCardData;
+    if (!card) { console.log('[花园] createCharacterWorldbook: card 为空'); return; }
+    var wbName = showWbName ? document.getElementById('character-wb-name').value.trim() : '';
+    if (!wbName) { wbName = card.worldbook || defaultBookName(card._filename); }
+    console.log('[花园] 创建世界书:', wbName, '角色:', card._filename);
     closeModal('character-modal');
 
     var ok = await ensureWorldbookCreated(wbName);
@@ -1082,14 +1078,14 @@ async function createCharacterWorldbook() {
         }
         return;
     }
-    await addCharacterEntry(currentCardData, wbName);
-    showToast('花园', '世界书 "' + wbName + '" 已创建并写入角色 ' + currentCardData._filename);
+    await addCharacterEntry(card, wbName);
+    showToast('花园', '世界书 "' + wbName + '" 已创建并写入角色 ' + card._filename);
 }
 
 async function mountCharacterGlobal() {
     if (!currentCardData) { console.log('[花园] mountCharacterGlobal: currentCardData 为空'); return; }
-    var wbName = document.getElementById('character-wb-name').value.trim();
-    if (!wbName) { wbName = currentCardData.worldbook || (currentCardData._filename + '的世界书'); }
+    var wbName = showWbName ? document.getElementById('character-wb-name').value.trim() : '';
+    if (!wbName) { wbName = currentCardData.worldbook || defaultBookName(currentCardData._filename); }
     console.log('[花园] 挂载到全局:', wbName);
     closeModal('character-modal');
     var exists = await checkSingleWorldbook(wbName);
@@ -1102,11 +1098,12 @@ async function mountCharacterGlobal() {
 }
 
 async function addCharacterToExtra() {
-    if (!currentCardData) return;
+    var card = currentCardData;
+    if (!card) return;
     closeModal('character-modal');
     var wbName = await getCurrentWorldbookName();
-    await addCharacterEntry(currentCardData, wbName);
-    showToast('花园', currentCardData._filename + ' 已加入当前世界书');
+    await addCharacterEntry(card, wbName);
+    showToast('花园', card._filename + ' 已加入当前世界书');
 }
 
 function escapeHtml(str) {
@@ -1131,11 +1128,14 @@ function collectAssociatedItems(cardData) {
 }
 
 function getWorldbookNameForItem(item) {
-    if (item.type === 'character' && characterMap[item.name]) {
-        var ch = characterMap[item.name];
-        return ch.worldbook || (ch._filename + '的世界书');
-    }
-    return item.name + '的世界书';
+    var card = item.type === 'character' ? characterMap[item.name] :
+        modCardsData.find(function(mod) { return mod._filename === item.name; });
+    return (card && card.worldbook) || defaultBookName(item.name);
+}
+
+function defaultBookName(name) {
+    var prefix = activeMode === 'patrol' ? '' : '【' + GARDEN_MODES[activeMode].name + '】';
+    return prefix + name + '的世界书';
 }
 
 async function renderAssociatedContent(cardData) {
@@ -1167,8 +1167,8 @@ async function renderAssociatedContent(cardData) {
     });
 
     renderAssociatedTable();
-    await checkAllWorldbooks();
-    renderAssociatedTable();
+    await checkAllWorldbooks(associatedItems);
+    if (currentCardData === cardData) renderAssociatedTable();
 }
 
 function renderAssociatedTable() {
@@ -1207,7 +1207,7 @@ function renderAssociatedTable() {
     batchEl.style.display = hasMissing ? '' : 'none';
 }
 
-async function checkAllWorldbooks() {
+async function checkAllWorldbooks(items) {
     var helper = resolveHelperAPI();
     var worldbookList = [];
     if (typeof helper.getLorebooks === 'function') {
@@ -1217,7 +1217,7 @@ async function checkAllWorldbooks() {
         } catch(e) {}
     }
 
-    associatedItems.forEach(function(item) {
+    items.forEach(function(item) {
         item.hasWorldbook = worldbookList.indexOf(item.worldbookName) >= 0;
     });
 }
@@ -1228,7 +1228,9 @@ function toggleAssociatedCheck(index, checked) {
 
 async function createAssociatedWorldbook(index) {
     var item = associatedItems[index];
+    if (!item) return;
     var ok = await ensureWorldbookCreated(item.worldbookName);
+    if (associatedItems[index] !== item) return;
     if (!ok) {
         var helper = resolveHelperAPI();
         if (typeof helper.createLorebook !== 'function') {
@@ -1251,11 +1253,12 @@ async function createAssociatedWorldbook(index) {
     }
 
     item.hasWorldbook = true;
-    renderAssociatedTable();
+    if (associatedItems[index] === item) renderAssociatedTable();
     showToast('花园', '世界书 "' + item.worldbookName + '" 已创建');
 }
 
 async function batchCreateAssociatedWorldbooks() {
+    var items = associatedItems;
     var toCreate = [];
     associatedItems.forEach(function(item, i) {
         if (item.checked && !item.hasWorldbook) {
@@ -1270,6 +1273,7 @@ async function batchCreateAssociatedWorldbooks() {
     showToast('花园', '正在依次创建 ' + toCreate.length + ' 个世界书...');
     for (var j = 0; j < toCreate.length; j++) {
         await createAssociatedWorldbook(toCreate[j]);
+        if (associatedItems !== items) return;
     }
     renderAssociatedTable();
     showToast('花园', '批量创建完成！共创建 ' + toCreate.length + ' 个世界书');
@@ -1789,10 +1793,8 @@ var devRequirements = [];
 var devMode = false;
 
 function getFavKey(type) {
-    if (type === 'starts') return 'garden-fav-starts';
-    if (type === 'subs') return 'garden-fav-subs';
-    if (type === 'mods') return 'garden-fav-mods';
-    return 'garden-fav-chars';
+    // 沿用原收藏键，保证巡防官模式升级前的收藏仍可读取。
+    return (activeMode === 'patrol' ? 'garden-fav-' : 'garden-' + activeMode + '-fav-') + type;
 }
 
 function getFavorites(type) {
@@ -1972,26 +1974,15 @@ function setFontFamily(key) {
 }
 
 async function loadPreface() {
-    var el = document.getElementById('preface-content');
-    try {
-        var resp = await fetch('data/preface.html');
-        if (resp.ok) {
-            var text = await resp.text();
-            if (text.trim()) {
-                el.innerHTML = text;
-                return;
-            }
-        }
-    } catch (e) {
-        console.error('加载前言失败:', e);
-    }
-    el.innerHTML = '<h3>📖 前言</h3><p>加载失败，请检查文件。</p>';
+    var response = await fetch(GARDEN_MODES.patrol.root + 'preface.html');
+    if (!response.ok) throw new Error(GARDEN_MODES.patrol.root + 'preface.html HTTP ' + response.status);
+    return response.text();
 }
 
 async function loadHistory() {
     var historyEl = document.getElementById('history-content');
     try {
-        var resp = await fetch('data/history.html');
+        var resp = await fetch(GARDEN_MODES.patrol.root + 'history.html');
         if (resp.ok) {
             var text = await resp.text();
             if (text.trim()) {
@@ -2007,171 +1998,94 @@ async function loadHistory() {
     historyEl.textContent = '📝 此处填写花园历史，稍后填入';
 }
 
-// ==================== 世界观调整 ====================
-var WORLDVIEW_LOREBOOK_NAME = '花园巡防官';
+// ==================== 开局模式切换 ====================
+var activeMode = 'patrol';
+var modeRequest = 0;
 
-var worldviewPresets = {
-    restoreDefault: {
-        name: '恢复默认',
-        uidsToEnable: [4],
-        uidsToDisable: [5, 6, 7, 9, 15, 24, 33, 46, 59, 72, 87, 17, 26, 35, 48, 61, 74, 89, 19, 28, 37, 50, 63, 76, 91]
-    },
-    orcEquality: {
-        name: '兽人世界观（种族平等）',
-        uidsToEnable: [5, 9, 15, 24, 33, 46, 59, 72, 87],
-        uidsToDisable: [4, 6, 7, 17, 26, 35, 48, 61, 74, 89, 19, 28, 37, 50, 63, 76, 91]
-    },
-    orcSlave: {
-        name: '兽人世界观（俯身为奴）',
-        uidsToEnable: [6, 9, 17, 26, 35, 48, 61, 74, 89],
-        uidsToDisable: [4, 5, 7, 15, 24, 33, 46, 59, 72, 87, 19, 28, 37, 50, 63, 76, 91]
-    },
-    orcDomination: {
-        name: '兽人世界观（兽人主宰）',
-        uidsToEnable: [7, 9, 19, 28, 37, 50, 63, 76, 91],
-        uidsToDisable: [4, 5, 6, 15, 24, 33, 46, 59, 72, 87, 17, 26, 35, 48, 61, 74, 89]
-    }
-};
-
-function renderWorldviewButtons() {
-    var container = document.getElementById('worldview-preset-buttons');
-    if (!container) return;
-
-    var html = '';
-    Object.keys(worldviewPresets).forEach(function(key) {
-        var preset = worldviewPresets[key];
-        var btnClass = (key === 'restoreDefault') ? 'btn-primary' : 'btn-secondary';
-        html += '<button class="btn worldview-btn ' + btnClass + '" onclick="applyWorldviewPreset(\'' + key + '\', this)">' + preset.name + '</button>';
+function resetModeViews() {
+    currentCardData = null;
+    associatedItems = [];
+    currentWbStatusTable = '';
+    document.getElementById('character-wb-name').value = '';
+    document.getElementById('mod-wb-name').value = '';
+    document.querySelectorAll('.modal-overlay').forEach(function(el) { el.classList.remove('show'); });
+    filterTags = {};
+    filterSearches = {};
+    filterOpen = false;
+    document.getElementById('filter-panel').classList.remove('show');
+    document.getElementById('filter-trigger').classList.remove('active');
+    document.getElementById('filter-search').value = '';
+    document.getElementById('filter-tags').textContent = '';
+    favModeStarts = favModeSubs = favModeChars = favModeMods = false;
+    ['starts', 'subs', 'chars', 'mods'].forEach(function(type) {
+        var button = document.getElementById('fav-toggle-' + type);
+        button.classList.remove('active');
+        button.textContent = '📁 收藏夹';
+        updateFavToggleCount(type);
     });
-    container.innerHTML = html;
+    resetAllCards();
+    document.querySelectorAll('.card-grid').forEach(function(grid) { grid.parentElement.scrollTop = 0; });
 }
 
-async function applyWorldviewPreset(presetKey, buttonElement) {
-    var preset = worldviewPresets[presetKey];
-    if (!preset) return;
+async function switchMode(key) {
+    var mode = GARDEN_MODES[key];
+    if (!mode) return;
+    var request = ++modeRequest;
+    var status = document.getElementById('mode-status');
+    status.textContent = '正在加载' + mode.name + '…';
 
-    var originalText = buttonElement.textContent;
-    buttonElement.disabled = true;
-    buttonElement.textContent = '⏳ 应用' + preset.name + '中...';
-
+    // 先完整读取新模式，再一起更新。快速切换时只应用最后一次选择。
+    var result;
     try {
-        var entriesToUpdate = [];
-        preset.uidsToEnable.forEach(function(uid) {
-            entriesToUpdate.push({ uid: uid, enabled: true });
-        });
-        preset.uidsToDisable.forEach(function(uid) {
-            entriesToUpdate.push({ uid: uid, enabled: false });
-        });
-
-        if (entriesToUpdate.length === 0) {
-            throw new Error('列表为空');
-        }
-
-        var setEntries = typeof setLorebookEntries === 'function' ? setLorebookEntries : null;
-        if (!setEntries) {
-            throw new Error('setLorebookEntries API不可用');
-        }
-
-        await setEntries(WORLDVIEW_LOREBOOK_NAME, entriesToUpdate);
-
-        buttonElement.textContent = '✅ 应用成功!';
-        buttonElement.style.background = '#5dd5a1';
-        setTimeout(function() {
-            buttonElement.textContent = originalText;
-            buttonElement.disabled = false;
-            buttonElement.style.background = '';
-        }, 2000);
-
+        result = await Promise.all([
+            loadCards(mode, mode.starts), loadCards(mode, mode.submissions),
+            loadCards(mode, mode.characters), loadCards(mode, mode.mods),
+            loadCards(mode, mode.startCollections), loadCards(mode, mode.submissionCollections),
+            loadCards(mode, mode.modCollections), loadPreface()
+        ]);
     } catch (error) {
-        console.error('世界观预设应用失败:', error);
-        buttonElement.textContent = '❌ 应用失败';
-        buttonElement.style.background = '#ff7675';
-        setTimeout(function() {
-            buttonElement.textContent = originalText;
-            buttonElement.disabled = false;
-            buttonElement.style.background = '';
-            showToast('花园', '世界观调整失败: ' + (error.message || '未知错误'));
-        }, 3000);
+        if (request !== modeRequest) return;
+        console.error('加载模式失败', error);
+        if (key !== 'patrol' && !document.getElementById('preface-content').dataset.loaded) {
+            return switchMode('patrol');
+        }
+        document.querySelector('input[name="garden-mode"][value="' + activeMode + '"]').checked = true;
+        status.textContent = mode.name + '加载失败，请检查数据文件。';
+        if (!document.getElementById('preface-content').dataset.loaded) {
+            document.getElementById('preface-content').textContent = '加载失败，请通过本地 HTTP 服务打开页面，并检查数据文件。';
+        }
+        return;
     }
-}
+    if (request !== modeRequest) return;
 
-function toggleWorldviewDirectory() {
-    var header = document.querySelector('.worldview-directory-header');
-    var container = document.getElementById('worldview-entry-list-container');
-    var arrow = document.getElementById('worldview-directory-arrow');
-    if (!header || !container || !arrow) return;
-
-    var isOpen = container.classList.contains('open');
-    if (isOpen) {
-        header.classList.remove('open');
-        container.classList.remove('open');
-        arrow.textContent = '▶';
-    } else {
-        header.classList.add('open');
-        container.classList.add('open');
-        arrow.textContent = '▼';
-    }
-}
-
-async function fetchAndDisplayWorldviewEntries() {
-    var listElement = document.getElementById('worldview-entry-list');
-    if (!listElement) return;
-
-    listElement.innerHTML = '<p class="worldview-loading-text">⏳ 加载中...</p>';
-
+    activeMode = key;
+    [startCardsData, submissionCardsData, characterCardsData, modCardsData,
+        startCollectionData, submissionCollectionData, modCollectionData] = result;
+    characterMap = Object.create(null);
+    characterCardsData.forEach(function(ch) { characterMap[ch._filename] = ch; });
+    document.title = mode.name;
+    document.getElementById('mode-title').textContent = mode.name;
+    document.querySelector('input[name="garden-mode"][value="' + key + '"]').checked = true;
+    var preface = document.getElementById('preface-content');
+    preface.innerHTML = result[7];
+    preface.dataset.loaded = 'true';
+    resetModeViews();
+    status.textContent = '开局、投稿开局、角色、Mod 和收藏随模式切换。';
     try {
-        var getEntries = typeof getLorebookEntries === 'function' ? getLorebookEntries : null;
-        if (!getEntries) {
-            listElement.innerHTML = '<p class="worldview-loading-text">前端助手API不可用，无法加载条目</p>';
-            return;
-        }
-
-        var entries = await getEntries(WORLDVIEW_LOREBOOK_NAME, { fields: ['uid', 'comment', 'enabled'] });
-        if (!entries || entries.length === 0) {
-            listElement.innerHTML = '<p class="worldview-loading-text">未找到条目或世界书"' + WORLDVIEW_LOREBOOK_NAME + '"不存在</p>';
-            return;
-        }
-
-        var html = '';
-        entries.forEach(function(entry) {
-            var enabledClass = entry.enabled ? 'worldview-entry-enabled' : 'worldview-entry-disabled';
-            var statusIcon = entry.enabled ? '🟢' : '⚪';
-            html += '<div class="worldview-entry-item ' + enabledClass + '">';
-            html += '<span class="worldview-entry-uid">' + entry.uid + '</span>';
-            html += '<span class="worldview-entry-comment">' + (entry.comment || '(无标题)') + '</span>';
-            html += '<span class="worldview-entry-status">' + statusIcon + '</span>';
-            html += '</div>';
-        });
-        listElement.innerHTML = html;
-    } catch (error) {
-        console.error('加载世界观条目失败:', error);
-        listElement.innerHTML = '<p class="worldview-loading-text">加载目录失败</p>';
+        localStorage.setItem('garden-mode', key);
+    } catch (e) {
+        status.textContent += '当前浏览器无法保存模式选择。';
     }
 }
 
-document.addEventListener('DOMContentLoaded', async function() {
-    startCardsData = await loadCards(START_CARDS_FILES);
-    submissionCardsData = await loadCards(SUBMISSION_CARDS_FILES);
-    characterCardsData = await loadCards(CHARACTER_CARDS_FILES);
-    modCardsData = await loadCards(MOD_CARDS_FILES);
-    startCollectionData = await loadCards(START_COLLECTION_FILES);
-    submissionCollectionData = await loadCards(SUBMISSION_COLLECTION_FILES);
-    modCollectionData = await loadCards(MOD_COLLECTION_FILES);
-    characterCardsData.forEach(function(ch) {
-        characterMap[ch._filename] = ch;
-    });
-    renderStartCards('start-cards-grid', startCardsData, startCollectionData);
-    renderStartCards('submission-cards-grid', submissionCardsData, submissionCollectionData);
-    renderStartCards('character-cards-grid', characterCardsData, null);
-    renderStartCards('mod-cards-grid', modCardsData, modCollectionData);
-    loadPreface();
-    loadHistory();
+document.addEventListener('DOMContentLoaded', function() {
     initSettings();
-    renderWorldviewButtons();
-    updateFavToggleCount('starts');
-    updateFavToggleCount('subs');
-    updateFavToggleCount('chars');
-    updateFavToggleCount('mods');
+    loadHistory();
+    var saved = localStorage.getItem('garden-mode');
+    document.querySelectorAll('input[name="garden-mode"]').forEach(function(input) {
+        input.addEventListener('change', function() { switchMode(input.value); });
+    });
+    switchMode(Object.prototype.hasOwnProperty.call(GARDEN_MODES, saved) ? saved : 'patrol');
 });
 
 document.addEventListener('click', function(e) {
@@ -2179,3 +2093,82 @@ document.addEventListener('click', function(e) {
         closeModal(e.target.id);
     }
 });
+
+// iOS can latch a vertical drag to an embedded tab even at its scroll boundary.
+(function installOpeningScroll() {
+    var box = document.querySelector('.container');
+    if (!box || !(/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))) return;
+
+    // Only use a real ancestor of this message. An unrelated #chat (e.g. behind
+    // a full-screen phone), an isolated iframe or a standalone page stays native.
+    function findHost() {
+        var win = window, node = box;
+        try {
+            while (node) {
+                var chat = node.closest('#chat');
+                if (chat) return { chat: chat, frame: node };
+                node = win.frameElement;
+                win = win.parent;
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function scrollByPixels(el, dy) {
+        var before = el.scrollTop;
+        el.scrollTop = before + dy;
+        return dy - (el.scrollTop - before);
+    }
+
+    function move(g, dy) {
+        var chat = g.host.chat;
+        // Bring a partly visible message into view before scrolling its text.
+        if (dy > 0 && g.inner.length) {
+            var offset = g.host.frame.getBoundingClientRect().top - chat.getBoundingClientRect().top;
+            if (offset > 0) {
+                var amount = Math.min(dy, offset);
+                dy = dy - amount + scrollByPixels(chat, amount);
+            }
+        }
+        for (var i = 0; i < g.inner.length && Math.abs(dy) > 0.5; i++) {
+            dy = scrollByPixels(g.inner[i], dy);
+        }
+        if (Math.abs(dy) > 0.5) scrollByPixels(chat, dy);
+    }
+
+    var drag = null;
+    function reset() { drag = null; }
+    box.addEventListener('touchstart', function(e) {
+        reset();
+        if (e.touches.length !== 1 || e.target.closest('input, textarea, select, [contenteditable], .modal-overlay') ||
+            document.querySelector('.modal-overlay.show')) return;
+        var host = findHost();
+        if (!host || host.chat.scrollHeight <= host.chat.clientHeight) return;
+        var inner = [];
+        for (var el = e.target; el && el !== box; el = el.parentElement) {
+            if (el.scrollHeight > el.clientHeight + 1 && /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) {
+                inner.push(el);
+            }
+        }
+        var t = e.touches[0];
+        drag = { x: t.clientX, y: t.clientY, host: host, inner: inner, vertical: false };
+    }, { passive: true });
+
+    box.addEventListener('touchmove', function(e) {
+        if (!drag) return;
+        if (e.touches.length !== 1 || !e.cancelable || e.defaultPrevented) return reset();
+        var t = e.touches[0], dy = drag.y - t.clientY;
+        if (!drag.vertical) {
+            var dx = Math.abs(t.clientX - drag.x);
+            if (Math.max(dx, Math.abs(dy)) < 4) return;
+            if (dx >= Math.abs(dy)) return reset();
+            drag.vertical = true;
+        }
+        e.preventDefault();
+        drag.y = t.clientY;
+        move(drag, dy);
+    }, { passive: false });
+    box.addEventListener('touchend', reset, { passive: true });
+    box.addEventListener('touchcancel', reset, { passive: true });
+})();

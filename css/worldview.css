@@ -1,0 +1,80 @@
+/* 与开局界面的设置页共用面板、字体和按钮样式。 */
+.worldview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+}
+
+.worldview-header h3 {
+    margin: 0 0 6px;
+}
+
+.worldview-header p {
+    margin: 0;
+    color: var(--color-text-light);
+    font-size: 0.9em;
+}
+
+.worldview-group {
+    padding: 14px 0;
+    border-top: 1px solid var(--color-border);
+}
+
+.worldview-group:last-child {
+    padding-bottom: 0;
+}
+
+.worldview-group .settings-label {
+    white-space: normal;
+}
+
+.worldview-preset-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.worldview-section .btn {
+    padding: 8px 16px;
+}
+
+.worldview-section .btn-primary {
+    border: 1px solid var(--color-primary);
+}
+
+.worldview-section .btn:disabled {
+    color: var(--color-text-light);
+    border-color: var(--color-disabled);
+    background: var(--bg-content);
+    cursor: default;
+    transform: none;
+}
+
+#mode-feedback {
+    margin: 16px 0 0;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+}
+
+#mode-feedback:empty {
+    display: none;
+}
+
+#mode-feedback.is-error {
+    color: #a45332;
+}
+
+@media (max-width: 768px) {
+    .worldview-header h3 {
+        font-size: 1.1em;
+    }
+
+    .worldview-section .btn {
+        padding: 7px 12px;
+        font-size: 0.9em;
+    }
+}
