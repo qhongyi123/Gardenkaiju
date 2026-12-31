@@ -8,6 +8,6 @@
   "position": {
     "type": "after_char | at_depth | before_char",
     "order": 0,
-    "_comment": "type 可选 after_char(角色定义后)、at_depth(系统提示中)、before_char(角色定义前)。order 为插入顺序，推荐 after_char 时使用 2100+，before_char 时使用 3000+。at_depth 时需额外填写 role(system/assistant/user) 和 depth(深度值)"
+    "_comment": "type 可选 before_char(角色定义前)、after_char(角色定义后)、at_depth(系统提示中)。规则与场景类 Mod 挂载时会自动写入角色定义前、作者指导之后与人物之前的区间。at_depth 时需额外填写 role(system/assistant/user) 和 depth(深度值)"
   }
 }
